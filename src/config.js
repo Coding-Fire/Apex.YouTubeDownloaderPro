@@ -74,6 +74,16 @@ try {
 }
 
 const dataDir = path.resolve(rootDir, process.env.DATA_DIR || './data');
+const allowedOrigins = [
+  ...(process.env.ALLOWED_ORIGINS || process.env.FRONTEND_ORIGIN || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+  // These are the public frontend domains for the deployed project. Keep
+  // them available even when a host's ALLOWED_ORIGINS value is incomplete.
+  'https://apex-youtubedownloaderpro.vercel.app',
+  'https://apex-youtubedownloaderpro.netlify.app'
+];
 
 export const config = {
   rootDir,
@@ -85,7 +95,7 @@ export const config = {
   port: intEnv('PORT', 3000, { min: 0, max: 65535 }),
   isDev: process.env.NODE_ENV === 'development',
   trustProxy: boolEnv('TRUST_PROXY', false),
-  allowedOrigins: (process.env.ALLOWED_ORIGINS || process.env.FRONTEND_ORIGIN || '').split(',').map((origin) => origin.trim()).filter(Boolean),
+  allowedOrigins: [...new Set(allowedOrigins)],
 
   ytDlpPath: resolveBinary(process.env.YTDLP_PATH, ytDlpPath || 'yt-dlp'),
   ffmpegPath: resolveBinary(process.env.FFMPEG_PATH, ffmpegPath || 'ffmpeg'),
