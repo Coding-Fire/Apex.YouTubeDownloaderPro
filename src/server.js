@@ -21,8 +21,14 @@ import {
 import { DownloadManager } from './lib/downloads.js';
 import { streamImage } from './lib/proxy.js';
 import { streamZipFiles, cleanArchiveName } from './lib/zip.js';
-import { getEngineStatus } from './lib/ytdlp.js';
-import { contentDisposition, mimeForFilename } from './lib/utils.js';
+import { getEngineStatus, runYtDlp } from './lib/ytdlp.js';
+import {
+  AccessError,
+  accessStore,
+  normalizeAccessId,
+  withAccess
+} from './lib/access.js';
+import { contentDisposition, friendlyYtDlpError, mimeForFilename } from './lib/utils.js';
 
 const brotliCompress = promisify(zlib.brotliCompress);
 const gzipCompress = promisify(zlib.gzip);
@@ -332,6 +338,8 @@ export async function createAppServer({ isDev = config.isDev } = {}) {
     }
     const pathname = urlObj.pathname;
     const isApi = pathname.startsWith('/api/');
+    const accessId = normalizeAccessId(req.headers['x-apex-access']);
+    const cookieText = accessStore.getCookies(accessId);
 
     if (isApi) {
       const origin = req.headers.origin;
@@ -339,7 +347,7 @@ export async function createAppServer({ isDev = config.isDev } = {}) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, DELETE, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Apex-Access');
         res.setHeader('Access-Control-Max-Age', '86400');
       }
       if (req.method === 'OPTIONS') {
@@ -435,7 +443,82 @@ export async function createAppServer({ isDev = config.isDev } = {}) {
             maxZipItems: config.maxZipItems,
             maxZipBytes: config.maxZipBytes,
             retentionMinutes: Math.round(config.retentionMs / 60_000)
+          },
+          access: {
+            enabled: config.cookieAccessEnabled,
+            profiles: accessStore.size
           }
+        });
+        return;
+      }
+
+      if (pathname === '/api/access' && req.method === 'GET') {
+        await sendJson(req, res, 200, {
+          ok: true,
+          access: accessStore.status(accessId),
+          supported: 'Netscape cookies.txt export or a Cookie header from a signed-in youtube.com session',
+          note: 'Cookies are kept in server memory for this browser session only. Apex never asks for a Google password and does not bypass DRM, private videos, or age gates.'
+        });
+        return;
+      }
+
+      if (pathname === '/api/access' && req.method === 'POST') {
+        if (!accessId) {
+          await sendJson(req, res, 400, {
+            error: 'A browser access token is required. Reload Apex and try again.',
+            code: 'MISSING_ACCESS_ID'
+          });
+          return;
+        }
+        const body = await readJsonBody(req, Math.min(1024 * 1024, config.cookieMaxBytes + 16 * 1024));
+        const status = accessStore.setCookies(accessId, body.cookies);
+        await sendJson(req, res, 200, { ok: true, access: status });
+        return;
+      }
+
+      if (pathname === '/api/access' && req.method === 'DELETE') {
+        accessStore.clear(accessId);
+        await sendJson(req, res, 200, { ok: true, access: accessStore.status(accessId) });
+        return;
+      }
+
+      if (pathname === '/api/access/verify' && req.method === 'POST') {
+        if (!cookieText) {
+          await sendJson(req, res, 400, {
+            error: 'Connect YouTube cookies before testing account access.',
+            code: 'NO_ACCESS_PROFILE'
+          });
+          return;
+        }
+        if (!config.cookieAccessEnabled) {
+          await sendJson(req, res, 403, {
+            error: 'Server-side YouTube cookies are disabled with ALLOW_COOKIE_ACCESS=0.',
+            code: 'COOKIE_ACCESS_DISABLED'
+          });
+          return;
+        }
+        const started = Date.now();
+        const result = await withAccess(cookieText, () => runYtDlp([
+          '--simulate',
+          '--skip-download',
+          '--no-warnings',
+          '--no-playlist',
+          '--print', '%(title)s',
+          '--',
+          'https://www.youtube.com/watch?v=Lbnb_HZP9io'
+        ], { timeoutMs: 45_000, allowFailure: true }));
+        if (result.code !== 0) {
+          throw new AccessError(
+            `The cookie request did not reach YouTube successfully. ${friendlyYtDlpError(result.stderr, 'Check that the cookies are current and belong to your own account.')}`,
+            { statusCode: 502, code: 'ACCESS_TEST_FAILED' }
+          );
+        }
+        const title = result.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || 'YouTube video';
+        await sendJson(req, res, 200, {
+          ok: true,
+          title: title.slice(0, 200),
+          elapsedMs: Date.now() - started,
+          signedInLikely: Boolean(accessStore.status(accessId).signInLikely)
         });
         return;
       }
@@ -451,23 +534,24 @@ export async function createAppServer({ isDev = config.isDev } = {}) {
           return;
         }
 
-        let result;
-        if (parsed.kind === 'video' || parsed.kind === 'shorts') {
-          result = await extractVideo(parsed);
-        } else if (parsed.kind === 'playlist') {
-          result = await extractPlaylist(parsed, {
-            limit: safeInt(body.limit, config.maxPlaylistItems, 1, config.maxPlaylistItems)
-          });
-        } else {
+        const result = await withAccess(cookieText, async () => {
+          if (parsed.kind === 'video' || parsed.kind === 'shorts') {
+            return extractVideo(parsed);
+          }
+          if (parsed.kind === 'playlist') {
+            return extractPlaylist(parsed, {
+              limit: safeInt(body.limit, config.maxPlaylistItems, 1, config.maxPlaylistItems)
+            });
+          }
           const tab = String(body.tab || parsed.tab || 'videos');
-          result = await extractChannel(parsed, {
+          return extractChannel(parsed, {
             tab,
             query: String(body.query || '').slice(0, 120),
             offset: safeInt(body.offset, 0, 0, 10_000),
             limit: safeInt(body.limit, config.channelPageSize, 1, 48),
             all: body.all === true
           });
-        }
+        });
 
         const totalMs = Math.max(0.1, Number((performance.now() - reqStart).toFixed(1)));
         await sendJson(req, res, 200, {
@@ -529,7 +613,8 @@ export async function createAppServer({ isDev = config.isDev } = {}) {
         const job = await downloads.createVideoJob({
           url: body.url,
           selection: body.selection || {},
-          group: body.group || {}
+          group: body.group || {},
+          accessId
         });
         await sendJson(req, res, 202, { ok: true, job }, { Location: `/api/downloads/${job.id}` });
         return;
@@ -543,7 +628,8 @@ export async function createAppServer({ isDev = config.isDev } = {}) {
           group: {
             id: body.group?.id ? String(body.group.id).slice(0, 80) : crypto.randomBytes(8).toString('hex'),
             name: groupName
-          }
+          },
+          accessId
         });
         await sendJson(req, res, 202, { ok: true, ...result });
         return;

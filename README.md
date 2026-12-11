@@ -4,7 +4,7 @@ A self-hosted YouTube downloader with a polished single-page UI. Paste a public 
 
 Built with **HTML5, CSS3, vanilla JavaScript, Node.js, yt-dlp, and FFmpeg**. No React, Next, Vue, Angular, or build step.
 
-> **Public content only.** Apex does not bypass DRM, age gates, private videos, members-only content, or regional restrictions, and it does not use your YouTube cookies.
+> **Public content only.** Apex does not bypass DRM, age gates, private-video permissions, memberships, or regional restrictions. You may optionally connect cookies from your own signed-in YouTube browser session to reduce server bot checks; Apex never asks for your Google password and never writes those cookies to the queue file.
 
 ---
 
@@ -61,9 +61,18 @@ Built with **HTML5, CSS3, vanilla JavaScript, Node.js, yt-dlp, and FFmpeg**. No 
 
 - `/@handle`, `/channel/UC…`, `/c/…`, `/user/…`, bare `@handle`, and bare channel IDs.
 - Channel avatar, banner, description, subscribers, video count, and recent uploads.
-- Tabs for videos, Shorts, live streams, and playlists.
-- Pagination, search, and honest client-side sorting of loaded results.
+- Tabs for videos, Shorts, live streams, playlists, podcasts, and public community posts.
+- Channel-level pagination with “Load more from YouTube”, followed by “Load all from YouTube”.
+- Search and honest client-side sorting of loaded results.
 - Original avatar and banner download buttons, plus a zoomable artwork viewer.
+
+### Public posts
+
+- Reads public `/posts` pages and follows YouTube continuation tokens.
+- Post text, publish time, like count, multi-image galleries, attached videos, polls, and attached playlists when YouTube exposes them.
+- Per-image lightbox and download buttons, post artwork download, and copy-link actions.
+- Attached videos can be queued individually, by selection, or in a batch.
+- Honest empty states when a channel has no Posts tab or no public posts.
 
 ### Download Manager
 
@@ -72,16 +81,27 @@ Built with **HTML5, CSS3, vanilla JavaScript, Node.js, yt-dlp, and FFmpeg**. No 
 - Real progress, speed, ETA, final size, chosen quality, group name, and error messages.
 - Pause by aborting the current yt-dlp process while keeping partial data, then resume from the partial file when yt-dlp supports it.
 - Cancel, retry, remove, download file, download completed selection as ZIP, and clear finished jobs.
+- Selectable active/queued jobs with cancel, retry, remove, and bulk “Cancel all queue” / “Retry all queue” controls.
+- Optional auto-download after extraction; when a batch reaches the configured threshold, completed files are bundled into ZIP parts automatically.
 - Files stream through Node with HTTP Range support; they are never buffered fully in memory.
 - Jobs and files are retained for a configurable window (180 minutes by default).
+
+### YouTube account access (optional)
+
+- Connect a Netscape `cookies.txt` export, a browser Cookie header, or a single named session cookie from Settings.
+- Cookies are filtered to `youtube.com` and `google.com`, stored only in server memory under an opaque per-browser token, and never returned by the API or written to `jobs.json`. Profiles expire after inactivity and the store is capped so public traffic cannot grow it without bound.
+- A short-lived `0600` cookie file is created for each yt-dlp invocation and removed immediately afterward.
+- Optional “Test request” checks a real public video with the active profile.
+- Cookies can reduce server verification prompts but do not guarantee access and do not bypass DRM, permissions, age gates, or memberships.
 
 ### Settings
 
 - Default mode, quality, audio format, auto-open manager, and auto-fetch-on-paste.
 - Theme choice (system/light/dark).
 - ZIP splitting toggle, 1/2/3 GB presets, and custom KB/MB/GB part sizes.
-- Engine status: yt-dlp, FFmpeg, Node, and retention window.
-- Settings are stored in `localStorage` under `apex_yt_settings_v1`.
+- YouTube account access status, import, test, and disconnect controls.
+- Engine status: yt-dlp, FFmpeg, Node, access mode, and retention window.
+- Settings are stored in `localStorage` under `apex_yt_settings_v1`; the account access token is stored under `apex_yt_access_v1`.
 
 ---
 
@@ -142,6 +162,7 @@ Copy `.env.example` to `.env`. Existing environment variables always take preced
 | `PORT` | `3000` | HTTP port. |
 | `HOST` | `0.0.0.0` | Listen address. Use `127.0.0.1` behind a local reverse proxy. |
 | `DATA_DIR` | `./data` | Writable directory for `jobs.json`, temp files, and finished downloads. |
+| `FRONTEND_ORIGIN` / `ALLOWED_ORIGINS` | deployed defaults | Exact frontend origin(s) allowed to call the API, comma-separated. The bundled Vercel and Netlify origins are always included. |
 | `YTDLP_PATH` | bundled | Override the yt-dlp executable path or command name. |
 | `FFMPEG_PATH` | bundled | Override the FFmpeg executable path or command name. |
 | `MAX_CONCURRENT_DOWNLOADS` | `2` | Simultaneously running download/merge jobs (1–8). |
@@ -158,8 +179,12 @@ Copy `.env.example` to `.env`. Existing environment variables always take preced
 | `EXTRACT_RATE_LIMIT` | `30` | Metadata extractions per window. |
 | `DOWNLOAD_RATE_LIMIT` | `20` | Download job creations per window. |
 | `TRUST_PROXY` | `0` | Trust `X-Forwarded-For` only behind a proxy that overwrites it. |
+| `ALLOW_COOKIE_ACCESS` | `1` | Enable optional visitor-supplied YouTube cookies. Set to `0` to disable the account-access card. |
+| `COOKIE_MAX_BYTES` | `262144` | Maximum accepted cookie payload (1 KB–1 MB). |
+| `ACCESS_SESSION_HOURS` | `24` | Sliding lifetime for an in-memory cookie profile (1–168 hours). |
+| `ACCESS_MAX_PROFILES` | `200` | Hard cap on stored cookie profiles; the oldest profile is evicted. |
 
-`DATA_DIR` must be persistent if finished files and job history should survive restarts. The queue itself is in memory; `jobs.json` restores completed/failed job metadata, while unfinished jobs are not magically resumed after a crash.
+`DATA_DIR` must be persistent if finished files and job history should survive restarts. The queue itself is in memory; `jobs.json` restores completed/failed job metadata, while unfinished jobs are not magically resumed after a crash. Cookie profiles are deliberately memory-only and restart with the process.
 
 ### Updating yt-dlp
 
@@ -235,20 +260,20 @@ Deploy to a host that can run a long-lived Node process and persist files:
 - A container platform where `DATA_DIR` is a mounted volume.
 - Behind Nginx, Caddy, Apache, or a load balancer with HTTPS.
 
-### Netlify frontend with Railway backend
+### Netlify or Vercel frontend with Railway backend
 
-The complete downloader cannot run on Netlify alone. Netlify can host the static interface while Railway runs the long-lived Node API, yt-dlp, FFmpeg, and download storage. For this setup:
+The complete downloader cannot run on Netlify or Vercel alone. Static hosts can serve the interface, but they cannot spawn yt-dlp/FFmpeg or keep a download queue and files on disk. Railway (or another long-lived Node host) runs the API and storage.
 
 1. Deploy the repository on Railway with the included `Dockerfile` and mount a persistent volume at `/app/data`.
-2. Set `FRONTEND_ORIGIN` on Railway to the exact HTTPS Netlify site URL. The API uses this to allow browser requests from that site.
-3. Set `window.APEX_API_BASE` in `public/api-config.js` to the Railway service URL.
-4. Deploy `public/` on Netlify. The included `netlify.toml` publishes that directory and supports the client-side routes.
+2. Set `FRONTEND_ORIGIN` (or `ALLOWED_ORIGINS`) on Railway to the exact HTTPS frontend origin(s), comma-separated. The deployed Vercel and Netlify origins are also allow-listed in `src/config.js`.
+3. `public/api-config.js` keeps the same origin for local and self-hosted Node deployments and uses the Railway service URL only on `vercel.app`/`netlify.app` static hosts. Change that URL if your API lives elsewhere, then redeploy the static frontend.
+4. Deploy `public/` on Netlify or the project root on Vercel. The included `netlify.toml` and `vercel.json` support the client-side routes.
 
-The API should be deployed before the Netlify site so its URL can be set in `public/api-config.js`. The downloader and its queue still run on Railway; Netlify serves the user interface.
+The API should be deployed before the static frontend. The downloader, queue, cookies, and files still live on the Node host. If the deployed frontend reports a missing API route, confirm Railway is running the current commit rather than an older deployment.
 
 ### Vercel frontend with Railway backend
 
-Vercel can host the static UI using the included `vercel.json`. The downloader API still runs on Railway because it needs a persistent Node process, disk, yt-dlp, and FFmpeg. Add the final Vercel production origin to Railway's `ALLOWED_ORIGINS` (comma-separated if retaining the Netlify origin too), set `window.APEX_API_BASE` in `public/api-config.js` to the Railway service URL, and deploy the project from its root on Vercel.
+Vercel can host the static UI using the included `vercel.json`. The downloader API still runs on Railway because it needs a persistent Node process, disk, yt-dlp, and FFmpeg. Add the final Vercel production origin to Railway's `ALLOWED_ORIGINS` (comma-separated if retaining the Netlify origin too), set `window.APEX_API_BASE` in `public/api-config.js` to the Railway service URL, and deploy the project from its root on Vercel. The account-access feature requires this current API; an older API deployment will reject `/api/access`.
 
 ### Install and run
 
@@ -345,14 +370,15 @@ The default data directory is `.\data`. Exclude it from backups only if you do n
 - **Strict URL allow-list.** Only YouTube hosts and ID shapes are accepted. Canonical URLs are constructed by the server; arbitrary hosts are never passed to yt-dlp.
 - **No shell.** Child processes are spawned with argument arrays. User text never becomes a shell command.
 - **SSRF protection.** The image proxy only allows HTTPS YouTube image CDN hosts, rejects credentials, nonstandard ports, IP literals, and disallowed redirects. Channel-page fetches use a YouTube host allow-list.
-- **No secrets.** The app has no authentication cookies, API keys, or DRM handling. It deliberately does not accept YouTube cookies.
+- **Optional cookie isolation.** Browser-supplied cookies are filtered to `youtube.com`/`google.com`, kept in memory under a hashed per-browser token (`X-Apex-Access`), never returned by the API, and never persisted to `jobs.json`. yt-dlp receives a short-lived `0600` file that is deleted immediately after each process exits. No Google password or fake OAuth flow is accepted.
+- **No application secrets.** The app has no API keys, DRM keys, or built-in user accounts. Optional account cookies are supplied by the visitor and expire from memory after the configured session window.
 - **Filename safety.** Cross-platform sanitization blocks path separators, control characters, reserved Windows names, and dot-only path fragments. Downloads use safe `Content-Disposition` headers.
 - **Resource limits.** Concurrency, queue size, batch size, playlist size, channel page size, ZIP item count, ZIP bytes, timeouts, free-disk guard, and stdout caps are enforced server-side.
 - **Rate limiting.** Per-IP fixed windows, with tighter limits on extraction and download creation.
 - **Response hardening.** CSP without inline scripts, `X-Frame-Options: DENY`, `nosniff`, a strict referrer policy, and restrictive permissions policy.
 - **Streaming.** Video, audio, image, and ZIP responses stream; Range requests are supported for job files.
 
-Administrative endpoints such as cache maintenance should be protected at the proxy if the app is public. The app intentionally ships without accounts; add access control appropriate to your deployment.
+Administrative endpoints such as cache maintenance should be protected at the proxy if the app is public. The app intentionally ships without user accounts; add access control appropriate to your deployment. Never ask users to paste their Google password, and treat a connected cookie profile as equivalent to a signed-in session.
 
 ---
 
@@ -360,10 +386,16 @@ Administrative endpoints such as cache maintenance should be protected at the pr
 
 All responses are JSON unless noted. Errors use `{ "error": "...", "code": "..." }`.
 
+Account cookies are scoped by an opaque browser token sent as `X-Apex-Access`. The UI generates it once per browser and sends it on every API request. CORS preflight explicitly allows that header.
+
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/health` | Engine versions, uptime, queue/cache stats, and limits. Add `?refresh=1` to re-check binaries. |
-| `POST` | `/api/extract` | Extract metadata. Body: `{ url, limit?, tab?, query?, offset? }`. |
+| `GET` | `/api/access` | Status for this browser’s cookie profile. Never includes cookie values. |
+| `POST` | `/api/access` | Connect cookies. Body: `{ "cookies": "Netscape export or Cookie header" }`. |
+| `DELETE` | `/api/access` | Remove this browser’s cookie profile from server memory. |
+| `POST` | `/api/access/verify` | Run a real public-video yt-dlp request through the active profile (`X-Apex-Access` required). |
+| `POST` | `/api/extract` | Extract metadata. Body: `{ url, limit?, tab?, query?, offset?, all? }`. |
 | `GET` | `/api/image?url=…` | Stream an allow-listed YouTube image. Add `download=1&filename=…` for an attachment. |
 | `GET` | `/api/downloads` | List jobs, stats, and server time. |
 | `POST` | `/api/downloads` | Create one job. Body: `{ url, selection, group? }`. |
@@ -377,6 +409,8 @@ All responses are JSON unless noted. Errors use `{ "error": "...", "code": "..."
 | `GET` | `/api/downloads/:id/file` | Stream the finished file. Supports `Range`/`HEAD`. |
 | `GET` | `/api/downloads/zip?ids=…&name=…` | Stream completed jobs as one stored ZIP. |
 | `POST` | `/api/maintenance/cache` | Clear metadata caches. |
+
+`tab` accepts `videos`, `shorts`, `streams`, `playlists`, `podcasts`, or `posts`. Posts pagination uses `offset` and `limit`; `all: true` performs the bounded “Load all” read.
 
 ### Selection object
 
@@ -421,17 +455,21 @@ The server re-parses every URL, rejects non-video links, skips duplicates, and r
 Apex.YouTubeDownloaderPro/
 ├─ public/
 │  ├─ index.html          SPA shell and all page templates
-│  ├─ app.js              routing, rendering, extraction, queue polling, settings
-│  ├─ styles.css          design system, layouts, responsive states, light theme
+│  ├─ app.js              routing, rendering, extraction, queue polling, settings, access UI
+│  ├─ styles.css          design system, layouts, responsive states, light theme, post cards
+│  ├─ api-config.js       local same-origin vs. deployed Railway API selection
 │  ├─ theme-init.js       applies the saved theme before first paint
+│  ├─ Apex.YouTubeDownloaderPro Logo.jpeg
+│  ├─ favicon_io/         favicons and web manifest
 │  └─ favicon.svg
 ├─ src/
 │  ├─ server.js           raw Node HTTP server, SPA routing, API, streaming
 │  ├─ config.js           .env loader, paths, limits
 │  └─ lib/
+│     ├─ access.js        cookie parsing, per-browser profiles, scoped headers, temp files
 │     ├─ urlParser.js     strict YouTube URL parsing and image/page allow-lists
-│     ├─ ytdlp.js         safe spawn wrapper, metadata, engine status, page fetches
-│     ├─ youtube.js       video/playlist/channel/mix normalization and caches
+│     ├─ ytdlp.js         safe spawn wrapper, metadata, engine status, page fetches, Innertube
+│     ├─ youtube.js       video/playlist/channel/mix/post normalization and caches
 │     ├─ downloads.js     persistent metadata, queue, progress, pause/resume, ZIP inputs
 │     ├─ zip.js           streaming stored ZIP32 writer
 │     ├─ proxy.js         allow-listed YouTube image streaming
@@ -454,14 +492,16 @@ Apex.YouTubeDownloaderPro/
 npm test
 ```
 
-40 tests cover:
+58 tests cover:
 
 - URL parsing for videos, Shorts, playlists, Mixes (including long seeds), channels, handles, embeds, and hostile input.
 - Image/page allow-lists and upload-date parsing.
+- Cookie parsing (Netscape and Cookie header), domain filtering, expiry filtering, scoped Cookie headers, per-browser profile isolation, and the access API.
+- Post renderer collection, Posts continuation selection, and normalization of video, multi-image, poll, and playlist attachments.
 - Filename sanitization, MIME types, byte parsing, friendly errors, and Unicode headers.
 - LRU/TTL caching and concurrent request coalescing.
 - CRC32 and streaming ZIP structure, duplicate names, empty archives, and missing files.
-- Server health, CSP, static assets and ETags, invalid JSON/URLs, bare-Mix rejection, image SSRF rejection, ZIP errors, 404/405 behavior, and cache maintenance.
+- Server health, CSP, static assets and ETags, invalid JSON/URLs, bare-Mix rejection, image SSRF rejection, ZIP errors, access CORS, 404/405 behavior, and cache maintenance.
 
 ### Live tests
 
@@ -480,17 +520,21 @@ Live checks are intentionally not part of `npm test` because YouTube availabilit
 
 ## Honest tested-feature list
 
-Tested on **2026-12-10** on Windows with **Node v26.13.1**, **yt-dlp 2026.12.06**, and **FFmpeg 6.1.1**, using the fixtures below.
+Tested on **2026-12-11** on Windows with **Node v26.13.1**, **yt-dlp 2026.12.06**, and **FFmpeg 6.1.1**, using the fixtures below.
 
 ### Verified
 
-- `npm test`: **40/40 passing**.
-- `npm run test:live -- --download`: **7/7 passing**, including two real audio downloads, HTTP Range, and a real ZIP.
+- `npm test`: **58/58 passing**.
+- `npm run test:live -- --download`: real extraction plus two audio downloads, HTTP Range, and a real ZIP (run separately because it depends on live YouTube).
 - Video extraction: “The Europa Concept (Full Documentary)” by NASA, real formats up to 2160p.
 - Shorts extraction: “Become a NASA Astronaut!”, true 1080×1920 `oar2.jpg` cover.
 - Playlist extraction: “Artemis III” playlist, 9 entries, real owner (NASA).
 - Channel extraction: `@NASA`, 24 recent videos, avatar present.
 - YouTube Mix: the exact reported URL `watch?v=-ZwgCqyp6reY&list=RDuWoYIOcOpwU&index=10` returns a 24-entry Mix titled “Mix - Ellie Goulding - Love Me Like You Do (Lyrics)”.
+- Public posts: `@MrBeast/posts` returns 24 posts on the first page, 48 after one “Load more”, and 89 after “Load all”, with 7 attached videos, polls, and 125 images across the full set. Continuation tokens are followed without duplicates.
+- Podcasts tab: `@NASA`, `@TED`, `@TheDiaryOfACEO`, and `@Google` return real public podcast playlists.
+- Account access: connecting a fake cookie header, showing the connected status, and disconnecting through the UI works; profiles are isolated per browser token, and the API rejects missing tokens, malformed cookies, and verification without a profile. No fake credentials were sent to YouTube.
+- Real post-video queueing: an attached video from a public post queued, downloaded, and completed in the Manager, then was removed through the UI.
 - Real Shorts video download plus MP3 conversion, job progress, pause/resume, cancellation, retry, remove, Range requests, and ZIP export in browser smoke testing.
 - Playlist batch queue and completed-file ZIP bundle in browser smoke testing.
 - Channel tabs, search, sort, pagination, avatar/banner downloads, and artwork lightbox in browser smoke testing.
@@ -499,14 +543,16 @@ Tested on **2026-12-10** on Windows with **Node v26.13.1**, **yt-dlp 2026.12.06*
 
 ### Deliberately not supported or not claimed
 
-- Private, members-only, age-restricted, region-blocked, DRM-protected, or purchased content.
+- Private, members-only, age-restricted, region-blocked, DRM-protected, or purchased content. Optional cookies do not change this policy.
 - Downloading a live stream while it is live, or upcoming premieres.
 - Authenticated features such as liked videos or subscriber-only playlists.
-- Bypassing YouTube bot checks; if YouTube asks for verification, the job fails with a clear message.
+- Bypassing YouTube bot checks; cookies reduce some checks but do not guarantee access. If verification still fails, the job reports it honestly.
 - ZIP64 archives larger than 4 GB, or byte-level splitting into `.zip.001` chunks.
 - Infinite Mix scrolling. Only the panel YouTube ships on the watch page is read.
+- Unlimited Posts pagination. Posts are capped at 120 entries per read and follow YouTube’s continuations with a bounded number of calls.
 - More than 100 playlist entries in one extraction.
 - Resuming an interrupted queue after a server crash. Finished jobs persist; active work does not.
+- Persisting account cookie profiles across server restarts. They are memory-only by design.
 - Hardware-accelerated transcoding or format conversion beyond MP3 audio.
 
 ---
@@ -522,7 +568,9 @@ Tested on **2026-12-10** on Windows with **Node v26.13.1**, **yt-dlp 2026.12.06*
 - **Multiple parts.** Browsers may block or prompt for several automatic downloads.
 - **Single-process queue.** Do not run multiple Node instances against the same job store.
 - **Cleanup.** Files are removed after the retention window or when you remove/clear jobs. Back up anything you need.
-- **No accounts.** Anyone who can reach the app can create downloads and read the queue. Protect it at the network/proxy layer.
+- **No app accounts.** Anyone who can reach the app can create downloads and read the queue. Optional YouTube cookie profiles are separate from app authentication; protect the deployment at the network/proxy layer.
+- **Cookie risk.** A connected cookie profile can act as that signed-in YouTube session. Only connect your own cookies, use a dedicated account if possible, and disconnect when finished.
+- **Posts cap.** One Posts read is capped at 120 public entries and a bounded number of continuation calls. “Load more” can continue from that page.
 
 ---
 
@@ -530,7 +578,15 @@ Tested on **2026-12-10** on Windows with **Node v26.13.1**, **yt-dlp 2026.12.06*
 
 ### “YouTube asked for verification”
 
-YouTube is rate-limiting or challenging the server’s IP. Wait, retry later, update yt-dlp, or move to a host with a cleaner outbound IP. Apex does not accept cookies to bypass this.
+YouTube is rate-limiting or challenging the server’s IP. Update yt-dlp, retry later, or move to a host with a cleaner outbound IP. If you control a YouTube account, open **Settings → YouTube account access**, connect cookies from your own signed-in browser session, and retry. Cookies reduce verification prompts but do not guarantee access, and they do not bypass DRM, permissions, age gates, or memberships. A lone `SID` is usually not enough; a full `cookies.txt` export is more reliable.
+
+### Account cookies do not seem to help
+
+- Export cookies for `youtube.com` (and `google.com` if prompted) from a browser where you are actually signed in.
+- Include companion cookies such as `HSID`, `SSID`, `APISID`/`SAPISID`, or `LOGIN_INFO`, not just one session value.
+- Check the status text: Apex warns when no session or no companion cookies were found.
+- YouTube may still challenge the server IP. Use **Test request** to see the current result.
+- Disconnect and reconnect if the profile expired or the server restarted.
 
 ### “Requested format is not available”
 

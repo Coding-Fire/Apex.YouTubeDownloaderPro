@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import config from '../config.js';
 import { runYtDlp, killProcessTree, getEngineStatus } from './ytdlp.js';
+import { accessStore, withAccess } from './access.js';
 import { extractVideo } from './youtube.js';
 import { parseYouTubeInput, parseAllowedImageUrl } from './urlParser.js';
 import {
@@ -234,14 +235,15 @@ export class DownloadManager {
 
   /**
    * Creates a fully validated single-video job using fresh/cached metadata.
-   * @param {{ url: string, selection?: any, group?: {id?: string, name?: string} }} input
+   * @param {{ url: string, selection?: any, group?: {id?: string, name?: string}, accessId?: string }} input
    */
-  async createVideoJob({ url, selection = {}, group = {} }) {
+  async createVideoJob({ url, selection = {}, group = {}, accessId = '' }) {
     const parsed = parseYouTubeInput(url);
     if (!parsed || (parsed.kind !== 'video' && parsed.kind !== 'shorts')) {
       throw new DownloadError('Only single public YouTube video or Shorts links can be queued here.', { statusCode: 400 });
     }
-    const { data } = await extractVideo(parsed);
+    const cookieText = accessStore.getCookies(accessId);
+    const { data } = await withAccess(cookieText, () => extractVideo(parsed));
     const mode = selection?.mode === 'audio' ? 'audio' : 'video';
     let selectionData;
 
@@ -293,6 +295,7 @@ export class DownloadManager {
       thumbnailUrl: parseAllowedImageUrl(data.thumbnailUrl) ? data.thumbnailUrl : null,
       duration: data.duration,
       group,
+      accessId,
       ...selectionData
     });
     this.#enqueue(job);
@@ -301,9 +304,9 @@ export class DownloadManager {
 
   /**
    * Queues lightweight batch jobs without re-extracting every video.
-   * @param {{ items: Array<any>, group?: {id?: string, name?: string} }} input
+   * @param {{ items: Array<any>, group?: {id?: string, name?: string}, accessId?: string }} input
    */
-  createBatchJobs({ items = [], group = {} } = {}) {
+  createBatchJobs({ items = [], group = {}, accessId = '' } = {}) {
     if (!Array.isArray(items) || items.length === 0) {
       throw new DownloadError('No videos were selected.', { statusCode: 400 });
     }
@@ -355,7 +358,8 @@ export class DownloadManager {
         audioFormatId: null,
         hasAudio: false,
         estimatedBytes: null,
-        group
+        group,
+        accessId
       });
     }
 
@@ -416,6 +420,7 @@ export class DownloadManager {
       finishedAt: null,
       updatedAt: now,
       filePathHint: null,
+      accessId: typeof input.accessId === 'string' && input.accessId.length <= 128 ? input.accessId : null,
       pauseRequested: false,
       cancelRequested: false,
       abortController: null,
@@ -507,6 +512,7 @@ export class DownloadManager {
       const { stdout } = await runYtDlp(args, {
         timeoutMs: config.downloadTimeoutMs,
         signal: controller.signal,
+        cookies: job.accessId ? accessStore.getCookies(job.accessId) : '',
         onLine: (line) => this.#handleLine(job, line, () => { destinationCount += 1; return destinationCount; })
       });
 

@@ -6,6 +6,7 @@ const SETTINGS_KEY = 'apex_yt_settings_v1';
 const HISTORY_KEY = 'apex_yt_history_v1';
 const THEME_KEY = 'apex_yt_theme';
 const AUTO_ZIP_KEY = 'apex_yt_auto_zip_v1';
+const ACCESS_KEY = 'apex_yt_access_v1';
 const MAX_BATCH = 50;
 const MAX_JOB_SELECTION = 200;
 const MAX_ZIP_SELECTION = 100;
@@ -129,6 +130,7 @@ const state = {
   autoZips: loadAutoZips(),
   autoZipChecking: false,
   autoQueueRunning: false,
+  access: { status: null, loading: false, verifying: false },
   lastExtractionResult: null,
   jobFetching: false,
   extractToken: 0,
@@ -373,10 +375,27 @@ function setBusy(button, busy, busyLabel) {
 
 /* ---------- API ---------- */
 
+function accessToken() {
+  let token = '';
+  try { token = localStorage.getItem(ACCESS_KEY) || ''; } catch {}
+  if (/^[A-Za-z0-9_-]{16,128}$/.test(token)) return token;
+  const bytes = new Uint8Array(24);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
+  }
+  token = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  try { localStorage.setItem(ACCESS_KEY, token); } catch {}
+  return token;
+}
+
 async function api(path, { method = 'GET', body, signal } = {}) {
+  const headers = { 'X-Apex-Access': accessToken() };
+  if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch(apiUrl(path), {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers,
     body: body ? JSON.stringify(body) : undefined,
     signal,
     credentials: 'omit'
@@ -840,6 +859,7 @@ function handleRouteChange() {
   if (route === 'settings') {
     syncSettingsUI();
     refreshHealth(false);
+    refreshAccessStatus();
   }
   renderHistory();
   const config = PAGE_CONFIG[route];
@@ -1762,7 +1782,9 @@ const CHANNEL_TABS = [
   ['videos', 'Videos'],
   ['shorts', 'Shorts'],
   ['streams', 'Streams'],
-  ['playlists', 'Playlists']
+  ['playlists', 'Playlists'],
+  ['podcasts', 'Podcasts'],
+  ['posts', 'Posts']
 ];
 
 function renderChannelResult(data) {
@@ -1874,11 +1896,123 @@ function channelPlaylistTileMarkup(entry) {
   </a>`;
 }
 
+/* ---------- Channel posts ---------- */
+
+function postImageMarkup(image, post, index) {
+  const label = image.alt || `${post.author?.name || 'Channel'} post image ${index + 1}`;
+  const name = `${fileBase(post.author?.name || 'YouTube')} post ${String(post.postId || '').slice(-6)} image ${index + 1}`;
+  return `<figure class="post-image">
+    <button type="button" class="post-image-open" data-action="view-artwork"
+      data-url="${esc(image.url)}" data-title="${esc(label)}" data-dims="${esc(artworkDimensions(image.width, image.height))}"
+      data-download-name="${esc(name)}" aria-label="View ${esc(label)}">
+      <img src="${esc(proxyImage(image.url))}" alt="${esc(label)}" loading="lazy">
+    </button>
+    <a class="post-image-save" href="${esc(imageDownload(image.url, name))}" title="Save this image" aria-label="Download ${esc(label)}">↓</a>
+  </figure>`;
+}
+
+function postVideoMarkup(video, post) {
+  const checked = Boolean(video.id && state.channel?.selection.has(video.id));
+  const jobChip = video.id ? jobChipMarkup(video.id) : '';
+  const subBits = [];
+  if (Number.isFinite(video.viewCount)) subBits.push(`${fullNumber.format(video.viewCount)} views`);
+  if (video.publishedText) subBits.push(video.publishedText);
+  const duration = formatDuration(video.duration);
+  const label = `${post.author?.name || 'Channel'} post video`;
+  return `<div class="post-video">
+    <div class="post-video-thumb-wrap">
+      <a class="post-video-thumb" href="${esc(video.url)}" data-action="open-video" data-url="${esc(video.url)}" aria-label="Open ${esc(video.title)} in Apex">
+        <img src="${esc(proxyImage(video.thumbnailUrl))}" alt="" loading="lazy">
+        ${duration ? `<span class="duration-badge">${esc(duration)}</span>` : ''}
+      </a>
+      ${video.id
+        ? `<span class="video-checkbox post-video-check"><input type="checkbox" class="chan-row-check" value="${esc(video.id)}" aria-label="Select ${esc(video.title)} attached to ${esc(label)}" ${video.available === false ? 'disabled' : ''} ${checked ? 'checked' : ''}></span>`
+        : ''}
+    </div>
+    <div class="post-video-body">
+      <a class="post-video-title" href="${esc(video.url)}" data-action="open-video" data-url="${esc(video.url)}">${esc(video.title)}</a>
+      <div class="post-video-sub">${subBits.length ? esc(subBits.join(' · ')) : 'Video attached to this post'}</div>
+      <div class="post-video-actions">
+        ${jobChip || (video.available === false
+          ? '<span class="job-chip is-failed">Unavailable</span>'
+          : `<button type="button" class="mini-btn" data-action="queue-post-video" data-video-id="${esc(video.id)}">Queue video</button>`)}
+      </div>
+    </div>
+  </div>`;
+}
+
+function postCardMarkup(post) {
+  const avatarUrl = post.author?.avatarUrl || '';
+  const avatar = avatarUrl
+    ? `<img class="post-avatar" src="${esc(proxyImage(avatarUrl))}" alt="" loading="lazy">`
+    : `<span class="post-avatar post-avatar-fallback" aria-hidden="true">${esc(firstInitial(post.author?.name || 'Y'))}</span>`;
+  const meta = [];
+  if (post.publishedText) meta.push(post.publishedText);
+  if (Number.isFinite(post.likeCount)) meta.push(`${formatCount(post.likeCount)} likes`);
+  const text = String(post.text || '');
+  const longText = text.length > 480;
+  const images = Array.isArray(post.images) ? post.images.filter((image) => image?.url) : [];
+  const videos = Array.isArray(post.videos) ? post.videos.filter((video) => video?.id) : [];
+
+  return `<article class="post-card" aria-label="${esc(`Post by ${post.author?.name || 'channel'}`)}">
+    <header class="post-head">
+      ${avatar}
+      <div class="post-author">
+        <strong>${esc(post.author?.name || 'YouTube channel')}</strong>
+        <span>${meta.length ? esc(meta.join(' · ')) : 'Public YouTube post'}</span>
+      </div>
+      <a class="mini-btn post-open-link" href="${esc(post.postUrl)}" target="_blank" rel="noopener noreferrer">Open post ↗</a>
+    </header>
+    ${text ? `<p class="post-text${longText ? ' is-clamped' : ''}">${esc(text)}</p>` : ''}
+    ${longText ? '<button type="button" class="text-link-btn post-text-toggle" data-action="toggle-post-text">Show more</button>' : ''}
+    ${images.length ? `<div class="post-images count-${Math.min(4, images.length)}">${images.map((image, index) => postImageMarkup(image, post, index)).join('')}</div>` : ''}
+    ${post.poll ? `<div class="post-poll">
+      <div class="post-poll-head">Poll${Number.isFinite(post.poll.totalVotes) ? ` · ${fullNumber.format(post.poll.totalVotes)} votes` : ''}</div>
+      <ul>${(post.poll.choices || []).map((choice) => `<li>${esc(choice)}</li>`).join('')}</ul>
+      <p>${esc(post.poll.note || 'YouTube exposes the poll choices but not individual choice counts.')}</p>
+    </div>` : ''}
+    ${videos.length ? `<div class="post-videos">${videos.map((video) => postVideoMarkup(video, post)).join('')}</div>` : ''}
+    ${post.playlist ? `<a class="post-playlist" href="${esc(post.playlist.url)}" data-action="open-playlist" data-url="${esc(post.playlist.url)}">
+      <span class="post-playlist-icon" aria-hidden="true">≡</span>
+      <span><strong>${esc(post.playlist.title)}</strong><small>${Number.isFinite(post.playlist.videoCount) ? `${fullNumber.format(post.playlist.videoCount)} videos · ` : ''}Playlist attached to this post</small></span>
+    </a>` : ''}
+    <footer class="post-footer">
+      <a class="mini-btn" href="${esc(post.postUrl)}" target="_blank" rel="noopener noreferrer">View on YouTube ↗</a>
+      <button type="button" class="mini-btn" data-action="copy-post-link" data-url="${esc(post.postUrl)}">Copy post link</button>
+      ${firstPostImageUrl(post) ? `<a class="mini-btn" href="${esc(imageDownload(firstPostImageUrl(post), `${fileBase(post.author?.name || 'YouTube')} post artwork`))}">Download post artwork</a>` : ''}
+    </footer>
+  </article>`;
+}
+
+function firstPostImageUrl(post) {
+  return Array.isArray(post.images) && post.images[0]?.url ? post.images[0].url : '';
+}
+
+function postsGridMarkup(entries) {
+  return `<div class="posts-grid">${entries.map((post) => postCardMarkup(post)).join('')}</div>`;
+}
+
+/** Posts can carry one or more attached videos; queue actions operate on those. */
+function collectPostVideos(entries) {
+  const videos = [];
+  const seen = new Set();
+  for (const entry of entries || []) {
+    for (const video of Array.isArray(entry?.videos) ? entry.videos : []) {
+      if (!video?.id || !video.url || video.available === false || seen.has(video.id)) continue;
+      seen.add(video.id);
+      videos.push(video);
+    }
+  }
+  return videos;
+}
+
 function renderChannel() {
   const channel = state.channel;
   if (!channel) return;
   const data = channel.data;
-  const isPlaylists = channel.tab === 'playlists';
+  const isPosts = channel.tab === 'posts';
+  const isPlaylists = channel.tab === 'playlists' || channel.tab === 'podcasts';
+  const isPodcasts = channel.tab === 'podcasts';
   const sortedEntries = sortChannelEntries(channel.entries, channel.sort);
   const hasSelectionControls = !isPlaylists;
   const queryNotice = channel.query
@@ -1932,13 +2066,17 @@ function renderChannel() {
           <p>${esc(channel.error)}</p>
           <button type="button" class="secondary-btn" data-action="channel-retry" style="margin-top:.8rem">Retry this view</button>
         </div>`
-      : isPlaylists
+      : isPosts
         ? (sortedEntries.length
-          ? `<div class="playlist-grid">${sortedEntries.map((entry) => channelPlaylistTileMarkup(entry)).join('')}</div>`
-          : `<div class="channel-empty"><strong>No playlists loaded</strong><p>YouTube returned no public playlists for this channel view.</p></div>`)
-        : (sortedEntries.length
-          ? `<div class="video-grid">${sortedEntries.map((entry) => channelVideoCardMarkup(entry)).join('')}</div>`
-          : `<div class="channel-empty"><strong>Nothing loaded here</strong><p>${channel.query ? 'The channel search returned no matching public uploads.' : `YouTube returned no public ${esc(channel.tab)} for this channel.`}</p></div>`);
+          ? postsGridMarkup(sortedEntries)
+          : `<div class="channel-empty"><strong>No public posts loaded</strong><p>YouTube returned no public posts for this channel, or this channel does not use the Posts tab. ${channel.hasMore ? 'Try “Load more from YouTube”.' : ''}</p></div>`)
+        : isPlaylists
+          ? (sortedEntries.length
+            ? `<div class="playlist-grid">${sortedEntries.map((entry) => channelPlaylistTileMarkup(entry)).join('')}</div>`
+            : `<div class="channel-empty"><strong>No ${isPodcasts ? 'podcasts' : 'playlists'} loaded</strong><p>YouTube returned no public ${isPodcasts ? 'podcasts' : 'playlists'} for this channel view.</p></div>`)
+          : (sortedEntries.length
+            ? `<div class="video-grid">${sortedEntries.map((entry) => channelVideoCardMarkup(entry)).join('')}</div>`
+            : `<div class="channel-empty"><strong>Nothing loaded here</strong><p>${channel.query ? 'The channel search returned no matching public uploads.' : `YouTube returned no public ${esc(channel.tab)} for this channel.`}</p></div>`);
 
   const loadAllCapReached = Boolean(channel.loadAllLimit && channel.entries.length >= channel.loadAllLimit && channel.hasMore);
   const loadMore = (channel.hasMore || channel.loadingMore || channel.loadingAll) && !isPlaylists
@@ -1963,9 +2101,9 @@ function renderChannel() {
       <button type="button" class="secondary-btn small" data-action="queue-channel-all" ${sortedEntries.length && !channel.loadingAll ? '' : 'disabled'}>Queue loaded</button>
     </div>
     <span class="toolbar-spacer"></span>
-    <span class="selected-count">Sorting applies to loaded results only</span>
+    <span class="selected-count">${isPosts ? 'Queue actions apply only to videos attached to loaded posts' : 'Sorting applies to loaded results only'}</span>
   </div>` : `<div class="channel-toolbar">
-    <span class="selected-count">Playlists are opened individually. Batch video queues apply to uploads, Shorts, and streams.</span>
+    <span class="selected-count">${isPodcasts ? 'Podcast playlists are opened individually. Batch video queues apply to uploads, Shorts, and streams.' : 'Playlists are opened individually. Batch video queues apply to uploads, Shorts, and streams.'}</span>
   </div>`;
 
   $('#result-region').innerHTML = `<article class="result-card channel-card" aria-label="YouTube channel result">
@@ -1992,11 +2130,15 @@ function renderChannel() {
       ${CHANNEL_TABS.map(([tab, label]) => `<button type="button" class="channel-tab${channel.tab === tab ? ' is-active' : ''}" role="tab" aria-selected="${channel.tab === tab}" data-action="channel-tab" data-tab="${tab}" ${channel.loading || channel.loadingAll ? 'disabled' : ''}>${label}</button>`).join('')}
     </div>
     <div class="channel-controls">
-      <form class="channel-search-form" id="channel-search-form" role="search">
+      ${isPosts
+        ? '<span class="settings-note channel-view-note">Posts are read from YouTube’s public Posts page. “Load more” follows YouTube’s continuation tokens.</span>'
+        : isPlaylists
+          ? '<span class="settings-note channel-view-note">This tab lists playlists directly. Use the channel’s Videos, Shorts, or Streams tab to search individual uploads.</span>'
+          : `<form class="channel-search-form" id="channel-search-form" role="search">
         <input type="search" class="search-mini" id="channel-search-input" value="${esc(channel.query)}" placeholder="Search this channel" aria-label="Search this channel" ${channel.loadingAll ? 'disabled' : ''}>
         <button type="submit" class="mini-btn" ${channel.loadingAll ? 'disabled' : ''}>Search</button>
         ${channel.query ? '<button type="button" class="mini-btn" data-action="clear-channel-search">Clear</button>' : ''}
-      </form>
+      </form>`}
       <select id="channel-sort" class="select-mini" aria-label="Sort loaded channel results" ${channel.loadingAll ? 'disabled' : ''}>
         <option value="channel"${channel.sort === 'channel' ? ' selected' : ''}>Channel order</option>
         <option value="newest"${channel.sort === 'newest' ? ' selected' : ''}>Newest loaded</option>
@@ -2012,7 +2154,7 @@ function renderChannel() {
     ${content}
     ${loadMore}
     <div class="list-more-wrap">
-      <span class="settings-note">${channel.entries.length} ${isPlaylists ? 'playlists' : 'public entries'} loaded${channel.query ? ` for “${esc(channel.query)}”` : ` from the ${esc(channel.tab)} tab`}. ${loadAllCapReached ? `The server safety cap of ${fullNumber.format(channel.loadAllLimit)} entries was reached; use “Load more” for additional pages or raise CHANNEL_ALL_MAX_ENTRIES.` : 'Newest/oldest sorting uses upload dates only when YouTube provides them.'}</span>
+      <span class="settings-note">${channel.entries.length} ${isPosts ? 'posts' : isPlaylists ? (isPodcasts ? 'podcasts' : 'playlists') : 'public entries'} loaded${channel.query ? ` for “${esc(channel.query)}”` : ` from the ${esc(channel.tab)} tab`}. ${loadAllCapReached ? `The server safety cap of ${fullNumber.format(channel.loadAllLimit)} entries was reached; use “Load more” for additional pages or raise CHANNEL_ALL_MAX_ENTRIES.` : isPosts ? 'Posts are newest-first in YouTube order; likes and attached videos are shown only when YouTube publishes them.' : 'Newest/oldest sorting uses upload dates only when YouTube provides them.'}</span>
     </div>
   </article>`;
 
@@ -2154,7 +2296,7 @@ async function queueChannelEntries(entries, trigger = null, { all = false, auto 
   const groupId = `ch_${String(channel.data.id || channel.data.handle || 'channel').slice(0, 60)}`;
   const result = await submitBatch(unique, preset, {
     id: groupId,
-    name: channel.data.title || 'Channel uploads',
+    name: channel.tab === 'posts' ? `${channel.data.title || 'Channel'} posts` : (channel.data.title || 'Channel uploads'),
     channelName: channel.data.title || ''
   }, trigger, { auto });
   if (result) {
@@ -2801,6 +2943,7 @@ function syncSettingsUI() {
   syncAutoDownloadUI();
   syncZipSettingsUI();
   syncThemeChoiceUI();
+  renderAccessStatus();
 }
 
 function syncAutoDownloadUI() {
@@ -2865,6 +3008,212 @@ function setEngineRow(id, text, ok) {
   node.classList.toggle('is-ok', Boolean(ok));
   node.classList.toggle('is-err', ok === false);
 }
+
+/* ---------- YouTube account access ---------- */
+
+function accessIsConnected() {
+  return Boolean(state.access.status?.connected);
+}
+
+function accessExpiryLabel(expiresAt) {
+  const time = Number(expiresAt);
+  if (!Number.isFinite(time) || time <= 0) return 'until the server restarts';
+  const remaining = Math.max(0, time - Date.now());
+  if (remaining <= 0) return 'expired';
+  const minutes = Math.ceil(remaining / 60_000);
+  if (minutes < 90) return `for about ${minutes} min`;
+  return `for about ${Math.round(minutes / 60)} h`;
+}
+
+function renderAccessStatus() {
+  const status = state.access.status;
+  const badge = $('#access-badge');
+  const box = $('#access-status');
+  const note = $('#access-note');
+  const connect = $('#access-connect-btn');
+  const test = $('#access-test-btn');
+  const disconnect = $('#access-disconnect-btn');
+  const enabled = status ? status.enabled !== false : true;
+  const connected = Boolean(status?.connected);
+  const known = Boolean(status) && !status.error;
+
+  if (badge) {
+    badge.textContent = !enabled ? 'DISABLED' : connected ? 'CONNECTED' : known ? 'NOT CONNECTED' : 'CHECKING';
+    badge.classList.toggle('is-connected', connected);
+    badge.classList.toggle('is-disabled', !enabled);
+  }
+  if (box) {
+    if (!known) {
+      box.innerHTML = `<span class="access-dot" aria-hidden="true"></span><span>${status?.error ? `Could not read access status: ${esc(status.error)}` : 'Checking access status…'}</span>`;
+    } else if (!enabled) {
+      box.innerHTML = '<span class="access-dot" aria-hidden="true"></span><span><strong>Server-side cookies are disabled.</strong> This server has set <code>ALLOW_COOKIE_ACCESS=0</code>, so only anonymous extraction is available.</span>';
+    } else if (connected) {
+      const proof = status.signInLikely
+        ? 'Sign-in companion cookies detected.'
+        : 'A session cookie was detected, but the usual companion cookies were not.';
+      box.innerHTML = `<span class="access-dot is-connected" aria-hidden="true"></span><span><strong>Connected</strong> · ${fullNumber.format(Number(status.cookieCount) || 0)} usable YouTube/Google cookie${Number(status.cookieCount) === 1 ? '' : 's'} · ${esc(proof)} Cookies are held ${esc(accessExpiryLabel(status.expiresAt))}.</span>`;
+    } else {
+      box.innerHTML = '<span class="access-dot" aria-hidden="true"></span><span><strong>Anonymous access.</strong> YouTube may ask this server to verify some requests. Connecting your own signed-in cookies can reduce that.</span>';
+    }
+  }
+  if (note) {
+    if (!known) {
+      note.textContent = 'Status appears here after the API server answers. Cookies never leave the server once connected.';
+    } else if (!enabled) {
+      note.textContent = 'An administrator disabled cookie access for this deployment.';
+    } else if (connected) {
+      const warning = status.warning ? ` ${status.warning}` : '';
+      note.textContent = `Cookies are kept in API memory and used only for this browser access token. They are not written to jobs.json or returned by the API. Expires ${accessExpiryLabel(status.expiresAt)} after the last request.${warning}`;
+    } else {
+      note.textContent = 'No account cookies are connected. Apex will use anonymous server access. Connect cookies only if you own the YouTube account.';
+    }
+  }
+  if (connect) connect.disabled = !enabled || state.access.loading;
+  if (test) test.disabled = !enabled || !connected || state.access.verifying;
+  if (disconnect) disconnect.disabled = !connected || state.access.loading;
+  setEngineRow('engine-access', !enabled ? 'Disabled' : connected ? 'Cookies connected' : known ? 'Anonymous' : 'Unknown', enabled && connected ? true : null);
+}
+
+async function refreshAccessStatus({ announce = false } = {}) {
+  if (state.access.loading) return state.access.status;
+  state.access.loading = true;
+  renderAccessStatus();
+  try {
+    const payload = await api('/api/access');
+    state.access.status = payload.access || { enabled: true, connected: false };
+    return state.access.status;
+  } catch (error) {
+    state.access.status = { enabled: true, connected: false, error: error.message };
+    if (announce) toast(`Could not read YouTube access status: ${error.message}`, { type: 'error', duration: 6000 });
+    return state.access.status;
+  } finally {
+    state.access.loading = false;
+    renderAccessStatus();
+  }
+}
+
+function clearAccessInputs() {
+  const cookies = $('#access-cookie-input');
+  const session = $('#access-session-id');
+  const file = $('#access-cookie-file');
+  if (cookies) cookies.value = '';
+  if (session) session.value = '';
+  if (file) file.value = '';
+}
+
+function accessPayloadFromForm() {
+  const raw = $('#access-cookie-input')?.value.trim() || '';
+  if (raw) return raw;
+  const session = $('#access-session-id')?.value.trim() || '';
+  if (!session) return '';
+  const name = $('#access-session-name')?.value || 'SID';
+  return `${name}=${session}`;
+}
+
+async function connectAccess(button = null) {
+  const payload = accessPayloadFromForm();
+  if (!payload) {
+    toast('Paste a cookies.txt export, a Cookie header, or one session cookie value first.', { type: 'error' });
+    return null;
+  }
+  if (button) {
+    button.dataset.label = button.textContent.trim();
+    button.disabled = true;
+    button.textContent = 'Connecting…';
+  }
+  try {
+    const result = await api('/api/access', { method: 'POST', body: { cookies: payload } });
+    state.access.status = result.access || null;
+    clearAccessInputs();
+    renderAccessStatus();
+    const status = state.access.status || {};
+    const warning = status.warning ? ' ' + status.warning : '';
+    toast(`YouTube cookies connected (${status.cookieCount || 0} usable cookies).${warning}`, {
+      type: status.signInLikely ? 'success' : 'info',
+      duration: warning ? 8000 : 5000
+    });
+    return status;
+  } catch (error) {
+    toast(error.message, { type: 'error', duration: 7000 });
+    return null;
+  } finally {
+    if (button && button.isConnected) {
+      button.disabled = false;
+      button.textContent = button.dataset.label || 'Connect cookies';
+    }
+    state.access.loading = false;
+    renderAccessStatus();
+  }
+}
+
+async function testAccess(button = null) {
+  if (!accessIsConnected()) {
+    toast('Connect YouTube cookies before testing.', { type: 'error' });
+    return;
+  }
+  state.access.verifying = true;
+  if (button) {
+    button.dataset.label = button.textContent.trim();
+    button.disabled = true;
+    button.textContent = 'Testing…';
+  }
+  try {
+    const result = await api('/api/access/verify', { method: 'POST' });
+    toast(`YouTube answered as ${result.signedInLikely ? 'a signed-in session' : 'a cookie-enabled session'}: “${result.title}”. Request took ${(Number(result.elapsedMs) / 1000).toFixed(1)} s.`, {
+      type: 'success',
+      duration: 7000
+    });
+  } catch (error) {
+    toast(`The cookie test failed: ${error.message}`, { type: 'error', duration: 8000 });
+  } finally {
+    state.access.verifying = false;
+    if (button && button.isConnected) {
+      button.disabled = false;
+      button.textContent = button.dataset.label || 'Test request';
+    }
+    renderAccessStatus();
+  }
+}
+
+async function disconnectAccess() {
+  const confirmed = await confirmAction({
+    title: 'Disconnect YouTube cookies?',
+    message: 'Remove this browser’s cookie profile from server memory? Existing queued jobs cannot use the cookies after they are removed.',
+    acceptLabel: 'Disconnect'
+  });
+  if (!confirmed) return;
+  try {
+    const result = await api('/api/access', { method: 'DELETE' });
+    state.access.status = result.access || null;
+    clearAccessInputs();
+    renderAccessStatus();
+    toast('YouTube cookies disconnected and removed from server memory.', { type: 'success' });
+  } catch (error) {
+    toast(error.message, { type: 'error', duration: 6000 });
+  }
+}
+
+async function loadAccessCookieFile(file) {
+  if (!file) return;
+  if (file.size > 256 * 1024) {
+    toast('That file is larger than the 256 KB cookie limit. Export only youtube.com/google.com cookies.', { type: 'error' });
+    return;
+  }
+  try {
+    const text = await file.text();
+    if (!text.trim()) {
+      toast('That cookie file is empty.', { type: 'error' });
+      return;
+    }
+    const input = $('#access-cookie-input');
+    input.value = text;
+    input.focus();
+    toast(`Loaded ${file.name}. Review it, then choose Connect cookies.`, { type: 'info', duration: 5000 });
+  } catch (error) {
+    toast(`Could not read that file: ${error.message}`, { type: 'error' });
+  }
+}
+
 
 function setTopbarEngine(status) {
   const pill = $('#engine-status');
@@ -3042,6 +3391,28 @@ function handleActionElement(element, event) {
       element.textContent = expanded ? 'Show less' : 'Show more';
       break;
     }
+    case 'toggle-post-text': {
+      prevent();
+      const postText = $('.post-text', element.closest('.post-card'));
+      if (!postText) break;
+      const expanded = postText.classList.toggle('is-expanded');
+      element.textContent = expanded ? 'Show less' : 'Show more';
+      break;
+    }
+    case 'copy-post-link': {
+      prevent();
+      const url = element.dataset.url || '';
+      if (!url) break;
+      if (!navigator.clipboard?.writeText) {
+        toast('Clipboard access is not available in this browser.', { type: 'error' });
+        break;
+      }
+      navigator.clipboard.writeText(url).then(
+        () => toast('Post link copied.', { type: 'success', duration: 2400 }),
+        () => toast('Clipboard access was blocked by the browser.', { type: 'error' })
+      );
+      break;
+    }
     case 'single-mode': {
       prevent();
       if (state.single && !element.disabled) populateSingleFormats(element.dataset.mode);
@@ -3127,14 +3498,21 @@ function handleActionElement(element, event) {
     }
     case 'queue-channel-selected': {
       prevent();
+      const channel = state.channel;
+      if (!channel) break;
       const checked = new Set($$('#result-region .chan-row-check:checked').map((checkbox) => checkbox.value));
-      const entries = (state.channel?.entries || []).filter((entry) => checked.has(entry.id));
+      const entries = channel.tab === 'posts'
+        ? collectPostVideos(channel.entries).filter((video) => checked.has(video.id))
+        : channel.entries.filter((entry) => checked.has(entry.id));
       queueChannelEntries(entries, element);
       break;
     }
     case 'queue-channel-all': {
       prevent();
-      const entries = state.channel?.entries.filter((entry) => entry.available !== false && entry.id) || [];
+      const channel = state.channel;
+      const entries = channel?.tab === 'posts'
+        ? collectPostVideos(channel.entries)
+        : (channel?.entries.filter((entry) => entry.available !== false && entry.id) || []);
       queueChannelEntries(entries, element, { all: true });
       break;
     }
@@ -3148,6 +3526,29 @@ function handleActionElement(element, event) {
       submitBatch([entry], preset, {
         id: `ch_${String(channel.data.id || channel.data.handle || 'channel').slice(0, 60)}`,
         name: channel.data.title || 'Channel uploads',
+        channelName: channel.data.title || ''
+      }, element);
+      break;
+    }
+    case 'queue-post-video': {
+      prevent();
+      const channel = state.channel;
+      const videoId = element.dataset.videoId || '';
+      if (!channel || !videoId) break;
+      let video = null;
+      for (const post of channel.entries) {
+        video = (post.videos || []).find((item) => item.id === videoId) || null;
+        if (video) break;
+      }
+      if (!video) {
+        toast('That attached video is no longer in the loaded posts. Load the tab again.', { type: 'error' });
+        break;
+      }
+      const preset = $('#channel-preset')?.value || channel.preset || defaultPreset();
+      channel.preset = preset;
+      submitBatch([video], preset, {
+        id: `ch_${String(channel.data.id || channel.data.handle || 'channel').slice(0, 60)}`,
+        name: `${channel.data.title || 'Channel'} posts`,
         channelName: channel.data.title || ''
       }, element);
       break;
@@ -3580,6 +3981,10 @@ function bindSettingsControls() {
   $('#clear-cache-btn')?.addEventListener('click', (event) => clearMetadataCache(event.currentTarget));
   $('#clear-history-settings-btn')?.addEventListener('click', clearLocalHistoryFromSettings);
   $('#clear-finished-settings-btn')?.addEventListener('click', deleteFinishedFilesFromSettings);
+  $('#access-connect-btn')?.addEventListener('click', (event) => connectAccess(event.currentTarget));
+  $('#access-test-btn')?.addEventListener('click', (event) => testAccess(event.currentTarget));
+  $('#access-disconnect-btn')?.addEventListener('click', () => disconnectAccess());
+  $('#access-cookie-file')?.addEventListener('change', (event) => loadAccessCookieFile(event.target.files?.[0]));
 }
 
 function bindThemeMedia() {
@@ -3615,6 +4020,7 @@ function initApp() {
   updateInputAffordances();
   handleRouteChange();
   refreshHealth(false);
+  refreshAccessStatus();
   refreshJobs({ quiet: true });
   updateManagerPolling();
 }

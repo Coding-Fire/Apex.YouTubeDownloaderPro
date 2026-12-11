@@ -41,8 +41,73 @@ test('health reports engines, queue, and ZIP limits', async () => {
   assert.ok(body.cache.video);
 });
 
-test('serves the SPA shell with security headers', async () => {
-  const response = await fetch(`${baseUrl}/playlist`);
+test('access endpoints isolate cookie profiles by browser token', async () => {
+  const token = 'test_access_token_0123456789abcdef';
+  const otherToken = 'test_access_token_other_0123456789';
+  const headers = { 'X-Apex-Access': token };
+
+  const initial = await fetch(`${baseUrl}/api/access`, { headers });
+  assert.equal(initial.status, 200);
+  const initialBody = await initial.json();
+  assert.equal(initialBody.access.connected, false);
+
+  const verifyWithoutProfile = await fetch(`${baseUrl}/api/access/verify`, {
+    method: 'POST',
+    headers
+  });
+  assert.equal(verifyWithoutProfile.status, 400);
+  assert.equal((await verifyWithoutProfile.json()).code, 'NO_ACCESS_PROFILE');
+
+  const missingToken = await fetch(`${baseUrl}/api/access`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cookies: 'SID=abc' })
+  });
+  assert.equal(missingToken.status, 400);
+  assert.equal((await missingToken.json()).code, 'MISSING_ACCESS_ID');
+
+  const incomplete = await fetch(`${baseUrl}/api/access`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cookies: 'not-a-cookie-pair' })
+  });
+  assert.equal(incomplete.status, 400);
+  assert.equal((await incomplete.json()).code, 'BAD_COOKIE_HEADER');
+
+  const connected = await fetch(`${baseUrl}/api/access`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cookies: 'SID=abc; HSID=def; SSID=ghi; APISID=jkl; SAPISID=mno' })
+  });
+  assert.equal(connected.status, 200);
+  const connectedBody = await connected.json();
+  assert.equal(connectedBody.access.connected, true);
+  assert.equal(connectedBody.access.cookieCount, 5);
+  assert.equal(connectedBody.access.signInLikely, true);
+
+  const isolated = await fetch(`${baseUrl}/api/access`, { headers: { 'X-Apex-Access': otherToken } });
+  assert.equal(isolated.status, 200);
+  assert.equal((await isolated.json()).access.connected, false);
+
+  const disconnected = await fetch(`${baseUrl}/api/access`, { method: 'DELETE', headers });
+  assert.equal(disconnected.status, 200);
+  assert.equal((await disconnected.json()).access.connected, false);
+});
+
+test('access preflight allows the browser token header', async () => {
+  const response = await fetch(`${baseUrl}/api/access`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'https://apex-youtubedownloaderpro.vercel.app',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type,x-apex-access'
+    }
+  });
+  assert.equal(response.status, 204);
+  assert.match(response.headers.get('access-control-allow-headers') || '', /X-Apex-Access/i);
+});
+
+test('serves the SPA shell with security headers', async () => {  const response = await fetch(`${baseUrl}/playlist`);
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /^text\/html/);
   assert.equal(response.headers.get('x-frame-options'), 'DENY');

@@ -340,6 +340,7 @@
             <div class="engine-row"><span>yt-dlp</span><strong id="engine-ytdlp">Checking…</strong></div>
             <div class="engine-row"><span>FFmpeg</span><strong id="engine-ffmpeg">Checking…</strong></div>
             <div class="engine-row"><span>Node.js</span><strong id="engine-node">—</strong></div>
+            <div class="engine-row"><span>YouTube access</span><strong id="engine-access">Anonymous</strong></div>
             <div class="engine-row"><span>Retention</span><strong id="engine-retention">—</strong></div>
           </div>
           <div class="settings-actions">
@@ -348,10 +349,54 @@
           <p class="settings-note">Clearing the cache forces the next extraction to ask YouTube again.</p>
         </article>
 
+        <article class="settings-card settings-card-wide access-card">
+          <div class="settings-card-head">
+            <h2>YouTube account access <span class="access-badge" id="access-badge">OPTIONAL</span></h2>
+            <p>Connect cookies from a signed-in youtube.com browser session to reduce “confirm you’re not a bot” checks. Apex never asks for your Google password. Cookies are held in server memory for this browser token only, are never written to the queue file, and are deleted when the profile expires or the server restarts.</p>
+          </div>
+          <div class="access-status" id="access-status" aria-live="polite">
+            <span class="access-dot" aria-hidden="true"></span>
+            <span>Checking access status…</span>
+          </div>
+          <div class="access-grid">
+            <label class="access-field" for="access-cookie-input">
+              <span><strong>Cookie header or cookies.txt export</strong><small>Recommended: export cookies.txt for youtube.com from your browser, then paste the whole file. A Cookie header from DevTools also works.</small></span>
+              <textarea id="access-cookie-input" rows="6" spellcheck="false" autocomplete="off" placeholder="Paste a Netscape cookies.txt export, or a header such as:&#10;SID=…; HSID=…; SSID=…; APISID=…; SAPISID=…"></textarea>
+            </label>
+            <div class="access-side">
+              <label class="access-field" for="access-session-name">
+                <span><strong>Session ID (optional)</strong><small>A lone session cookie is usually not enough. If you paste one, choose its real cookie name; a full export above is more reliable.</small></span>
+                <div class="session-id-row">
+                  <select id="access-session-name" aria-label="Session cookie name">
+                    <option value="SID">SID</option>
+                    <option value="__Secure-1PSID">__Secure-1PSID</option>
+                    <option value="__Secure-3PSID">__Secure-3PSID</option>
+                    <option value="SAPISID">SAPISID</option>
+                    <option value="__Secure-1PAPISID">__Secure-1PAPISID</option>
+                    <option value="__Secure-3PAPISID">__Secure-3PAPISID</option>
+                  </select>
+                  <input type="password" id="access-session-id" autocomplete="off" spellcheck="false" placeholder="Paste one cookie value">
+                </div>
+              </label>
+              <label class="file-import-btn" for="access-cookie-file">
+                <span>Choose cookies.txt…</span>
+                <input type="file" id="access-cookie-file" accept=".txt,text/plain" hidden>
+              </label>
+              <p class="settings-note access-warning">Only connect cookies from your own account. Treat them like a password: anyone with them can act as that signed-in session. Apex cannot bypass DRM, private-video permissions, memberships, or age gates.</p>
+            </div>
+          </div>
+          <div class="settings-actions access-actions">
+            <button type="button" id="access-connect-btn" class="download-btn compact">Connect cookies</button>
+            <button type="button" id="access-test-btn" class="secondary-btn" disabled>Test request</button>
+            <button type="button" id="access-disconnect-btn" class="secondary-btn" disabled>Disconnect</button>
+          </div>
+          <p class="settings-note" id="access-note">No account cookies are connected. Apex will use anonymous server access.</p>
+        </article>
+
         <article class="settings-card">
           <div class="settings-card-head">
             <h2>Privacy &amp; storage</h2>
-            <p>Apex only downloads public content. It does not accept cookies, DRM keys, or sign-in sessions.</p>
+            <p>Apex downloads public content. Account cookies are optional and only reduce server verification prompts; they never bypass DRM, private permissions, or age gates.</p>
           </div>
           <div class="settings-actions column">
             <button type="button" id="clear-history-settings-btn" class="secondary-btn">Clear local extraction history</button>
@@ -365,7 +410,7 @@
             <h2>What Apex will not do</h2>
           </div>
           <ul class="honesty-list">
-            <li><strong>No private or age-gated bypass.</strong> Apex downloads public videos only, without account cookies.</li>
+            <li><strong>No private or age-gated bypass.</strong> Cookies can reduce server verification checks on public videos, but Apex does not circumvent account permissions, memberships, age gates, or DRM.</li>
             <li><strong>No fake resolutions.</strong> Quality options come from the formats YouTube actually offers for that video.</li>
             <li><strong>No upscaled artwork labels.</strong> Channel logos and banners show the original dimensions the CDN returned.</li>
             <li><strong>No client-side magic.</strong> Extraction and FFmpeg merging happen on your own Node server, not in the browser.</li>
@@ -377,7 +422,7 @@
 
   <footer class="footer container">
     <p>Apex.YouTubeDownloaderPro — a self-hosted public media utility. Respect creators, copyrights, and YouTube's Terms of Service.</p>
-    <p class="footer-meta">Powered by yt-dlp &amp; FFmpeg · <a href="/settings" data-nav>Runtime settings</a> · No sign-in cookies, no DRM bypass</p>
+    <p class="footer-meta">Powered by yt-dlp &amp; FFmpeg · <a href="/settings" data-nav>Runtime settings</a> · Optional account cookies, no DRM bypass</p>
   </footer>
 
   <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>

@@ -2,6 +2,12 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import config from '../config.js';
+import {
+  getActiveCookieHeader,
+  getActiveCookieText,
+  removeCookieTempFile,
+  writeCookieTempFile
+} from './access.js';
 import { friendlyYtDlpError } from './utils.js';
 
 const MAX_STDOUT_BYTES = 40 * 1024 * 1024;
@@ -47,9 +53,43 @@ export function killProcessTree(child) {
   }
 }
 
+function insertCookieArgs(args, cookieFile) {
+  if (!cookieFile) return args;
+  const marker = args.lastIndexOf('--');
+  if (marker >= 0) {
+    return [...args.slice(0, marker), '--cookies', cookieFile, ...args.slice(marker)];
+  }
+  return [...args, '--cookies', cookieFile];
+}
+
 /**
- * Runs yt-dlp with an argument array (no shell) and hard limits.
+ * Runs yt-dlp with an optional in-memory cookie profile. The profile is
+ * materialized into a short-lived 0600 file, passed with --cookies, and
+ * removed as soon as the process exits.
  *
+ * @param {string[]} args
+ * @param {{
+ *   timeoutMs?: number,
+ *   signal?: AbortSignal,
+ *   onLine?: (line: string) => void,
+ *   maxStdoutBytes?: number,
+ *   allowFailure?: boolean,
+ *   cookies?: string
+ * }} [options]
+ * @returns {Promise<{ code: number, stdout: string, stderr: string }>}
+ */
+export async function runYtDlp(args, options = {}) {
+  const cookieText = String(options.cookies ?? getActiveCookieText() ?? '');
+  let temp = null;
+  try {
+    if (cookieText) temp = await writeCookieTempFile(cookieText);
+    return await runYtDlpProcess(insertCookieArgs(args, temp?.file), options);
+  } finally {
+    await removeCookieTempFile(temp);
+  }
+}
+
+/**
  * @param {string[]} args
  * @param {{
  *   timeoutMs?: number,
@@ -60,7 +100,7 @@ export function killProcessTree(child) {
  * }} [options]
  * @returns {Promise<{ code: number, stdout: string, stderr: string }>}
  */
-export function runYtDlp(args, options = {}) {
+function runYtDlpProcess(args, options = {}) {
   const {
     timeoutMs = config.metadataTimeoutMs,
     signal,
@@ -381,12 +421,14 @@ export async function fetchYouTubePage(pageUrl, { timeoutMs = 8_000 } = {}) {
   if (parsed.protocol !== 'https:' || !allowedHosts.has(parsed.hostname.toLowerCase())) return null;
 
   try {
+    const accountCookies = getActiveCookieHeader(parsed.toString());
+    const cookieHeader = ['CONSENT=YES+1', accountCookies].filter(Boolean).join('; ');
     const res = await fetch(parsed.toString(), {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
         'Accept-Language': 'en-US,en;q=0.9',
         'Accept': 'text/html,application/xhtml+xml',
-        'Cookie': 'CONSENT=YES+1'
+        'Cookie': cookieHeader
       },
       redirect: 'follow',
       signal: AbortSignal.timeout(timeoutMs)
@@ -398,6 +440,55 @@ export async function fetchYouTubePage(pageUrl, { timeoutMs = 8_000 } = {}) {
     // response instead of holding it all in memory.
     if (html.length > 12 * 1024 * 1024) return null;
     return html;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * POSTs to YouTube's own Innertube endpoint for public continuation data.
+ * The URL host and path are validated before any cookie is attached.
+ *
+ * @param {string} pageUrl
+ * @param {{ body: any, timeoutMs?: number }} options
+ * @returns {Promise<any|null>}
+ */
+export async function postYouTubeInnertube(pageUrl, { body, timeoutMs = 15_000 } = {}) {
+  let parsed;
+  try {
+    parsed = new URL(String(pageUrl));
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || !/^www\.youtube\.com$|^youtube\.com$/i.test(parsed.hostname)) return null;
+  if (!parsed.pathname.startsWith('/youtubei/')) return null;
+
+  try {
+    const accountCookies = getActiveCookieHeader(parsed.toString());
+    const cookieHeader = ['CONSENT=YES+1', accountCookies].filter(Boolean).join('; ');
+    const res = await fetch(parsed.toString(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Accept': 'application/json',
+        'Cookie': cookieHeader,
+        'X-YouTube-Client-Name': '1',
+        'X-YouTube-Client-Version': '2.20261209.09.00'
+      },
+      body: JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    if (text.length > 12 * 1024 * 1024) return null;
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
   } catch {
     return null;
   }

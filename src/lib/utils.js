@@ -102,7 +102,7 @@ export function mimeForFilename(filename) {
 
 const ERROR_MAP = [
   [/\b(sign in to confirm|confirm (?:that )?you(?:'|’)re not a bot|not a bot|confirm you(?:'|’)re a human)\b/i,
-    'YouTube is asking this server to verify the request. The video may be public, but Apex cannot extract it until YouTube allows server access. Try again later or use the embedded player.'],
+    'YouTube is asking this server to verify the request. Open Settings → YouTube account access and connect cookies from your own signed-in browser session, then retry. Cookies reduce this check but do not guarantee access.'],
   [/\b(private video|private content|login required|members[- ]only|requires payment|join this channel)\b/i,
     'This video is private, members-only, or requires a signed-in account. Apex only downloads public content.'],
   [/\b(age[- ]restricted|confirm your age|inappropriate for some users)\b/i,
@@ -118,7 +118,7 @@ const ERROR_MAP = [
   [/\b(unsupported url|not a valid url|is not a valid)\b/i,
     'That link does not point to a downloadable YouTube video.'],
   [/\b(sign in|bot|confirm you.re not a bot|cookies)\b/i,
-    'YouTube asked for verification for this request. Please try again in a moment.'],
+    'YouTube asked for verification for this request. If you control a YouTube account, connect its cookies under Settings → YouTube account access, then retry. Otherwise try again later.'],
   [/\b(timed out|timeout|connection reset|network is unreachable|getaddrinfo)\b/i,
     'YouTube could not be reached in time. Check the server connection and try again.'],
   [/\b(http error 403|forbidden)\b/i,

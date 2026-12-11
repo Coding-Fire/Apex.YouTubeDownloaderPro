@@ -91,6 +91,7 @@ export const config = {
   dataDir,
   downloadsDir: path.join(dataDir, 'downloads'),
   jobsFile: path.join(dataDir, 'jobs.json'),
+  cookieTempDir: path.join(dataDir, '.cookie-tmp'),
   host: process.env.HOST || '0.0.0.0',
   port: intEnv('PORT', 3000, { min: 0, max: 65535 }),
   isDev: process.env.NODE_ENV === 'development',
@@ -112,6 +113,14 @@ export const config = {
     max: 0xffffffff - 1024 * 1024
   }),
   maxZipItems: intEnv('MAX_ZIP_ITEMS', 100, { min: 1, max: 500 }),
+
+  // Optional YouTube account cookies. They live in memory keyed by an opaque
+  // per-browser token; --cookies files are created only for the lifetime of a
+  // yt-dlp call. Disable this entirely on a public shared instance if desired.
+  cookieAccessEnabled: boolEnv('ALLOW_COOKIE_ACCESS', true),
+  cookieMaxBytes: intEnv('COOKIE_MAX_BYTES', 256 * 1024, { min: 1024, max: 1024 * 1024 }),
+  accessSessionMs: intEnv('ACCESS_SESSION_HOURS', 24, { min: 1, max: 168 }) * 3_600_000,
+  accessMaxProfiles: intEnv('ACCESS_MAX_PROFILES', 200, { min: 1, max: 5000 }),
 
   rateLimitWindowMs: intEnv('RATE_LIMIT_WINDOW_MS', 60_000, { min: 1_000 }),
   rateLimitRequests: intEnv('RATE_LIMIT_REQUESTS', 180, { min: 10 }),

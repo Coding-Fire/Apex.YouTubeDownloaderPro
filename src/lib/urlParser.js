@@ -28,7 +28,7 @@ export function isMixPlaylistId(value) {
   return MIX_ID_RE.test(String(value || ''));
 }
 
-export const CHANNEL_TABS = new Set(['videos', 'shorts', 'streams', 'playlists', 'featured']);
+export const CHANNEL_TABS = new Set(['videos', 'shorts', 'streams', 'playlists', 'podcasts', 'posts', 'featured']);
 
 /** Image hosts YouTube actually serves thumbnails and channel art from. */
 const IMAGE_HOST_SUFFIXES = ['.ytimg.com', '.googleusercontent.com', '.ggpht.com'];
