@@ -1013,8 +1013,41 @@ function renderSkeleton(kind) {
   region.innerHTML = skeletonMarkup(kind);
 }
 
+function videoPreviewLaunchMarkup(videoId, title, thumbnailUrl = '') {
+  const safeId = String(videoId || '');
+  if (!/^[A-Za-z0-9_-]{11}$/.test(safeId)) return '';
+  const safeTitle = String(title || 'YouTube video');
+  return `<div class="youtube-preview" data-preview-root>
+    <button type="button" class="youtube-preview-launch" data-action="play-preview"
+      data-video-id="${safeId}" data-title="${esc(safeTitle)}" aria-label="Play ${esc(safeTitle)} here">
+      ${thumbnailUrl ? `<img src="${esc(thumbnailUrl)}" alt="" loading="lazy">` : ''}
+      <span class="youtube-preview-overlay"><span class="youtube-preview-play" aria-hidden="true">▶</span><span>Play video here</span></span>
+    </button>
+  </div>`;
+}
+
+function youtubePlayerMarkup(videoId, title) {
+  const safeId = String(videoId || '');
+  if (!/^[A-Za-z0-9_-]{11}$/.test(safeId)) return '';
+  return `<iframe class="youtube-preview-frame"
+    src="https://www.youtube-nocookie.com/embed/${safeId}?autoplay=1&playsinline=1&rel=0"
+    title="${esc(title || 'YouTube video')}" loading="eager"
+    referrerpolicy="strict-origin-when-cross-origin"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+    allowfullscreen></iframe>`;
+}
+
 function renderExtractionError(error, attemptedUrl) {
   const region = $('#result-region');
+  const parsed = classifyYouTubeInput(attemptedUrl);
+  const canPreview = parsed && (parsed.kind === 'video' || parsed.kind === 'shorts') && parsed.videoId;
+  const preview = canPreview
+    ? `<section class="error-preview" aria-label="Video preview">
+        <h3>Watch in Apex</h3>
+        <p>Playback uses YouTube’s embedded player. Videos with embedding disabled may not play here.</p>
+        ${videoPreviewLaunchMarkup(parsed.videoId, 'YouTube video', proxyImage(`https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg`))}
+      </section>`
+    : '';
   const statusHint = error.status === 429
     ? 'The server is rate-limiting extraction requests. Wait a moment, then retry.'
     : error.status === 400
@@ -1032,6 +1065,7 @@ function renderExtractionError(error, attemptedUrl) {
       <button type="button" class="secondary-btn" data-action="retry-extract" data-url="${esc(attemptedUrl)}">Try again</button>
       <a class="secondary-btn" href="/manager" data-nav>Download manager</a>
     </div>
+    ${preview}
   </div>`;
 }
 
@@ -1219,15 +1253,12 @@ function renderSingleMedia(data) {
     </header>
     <div class="result-body">
       <div>
-        <div class="media-stage${isShorts ? ' is-vertical' : ''}">
-          <button type="button" class="media-stage-btn" data-action="view-artwork"
-            data-url="${esc(primaryArtwork.url || '')}"
-            data-fallback-url="${esc(data.fallbackThumbnailUrl || '')}"
-            data-title="${esc(primaryArtwork.label || 'Video artwork')}"
-            data-dims=""
-            data-download-name="${esc(fileBase(`${data.title} artwork`))}"
-            aria-label="View original artwork">
+        <div class="media-stage${isShorts ? ' is-vertical' : ''} video-preview-stage" data-preview-root>
+          <button type="button" class="media-stage-btn youtube-preview-launch" data-action="play-preview"
+            data-video-id="${esc(data.id || '')}" data-title="${esc(data.title)}"
+            aria-label="Play ${esc(data.title)} here">
             ${thumbProxy ? `<img src="${esc(thumbProxy)}" alt="${esc(data.title)} thumbnail" loading="eager">` : `<span class="settings-note">Artwork unavailable</span>`}
+            <span class="youtube-preview-overlay"><span class="youtube-preview-play" aria-hidden="true">▶</span><span>Play video here</span></span>
           </button>
           <span class="media-kind-badge">${isShorts ? 'SHORTS · 9:16' : 'VIDEO'}</span>
           ${duration ? `<span class="duration-badge">${esc(duration)}</span>` : ''}
@@ -2976,6 +3007,15 @@ function handleActionElement(element, event) {
     case 'retry-extract': {
       prevent();
       performExtraction(element.dataset.url || $('#url-input').value);
+      break;
+    }
+    case 'play-preview': {
+      prevent();
+      const videoId = element.dataset.videoId || '';
+      const previewRoot = element.closest('[data-preview-root]');
+      if (!previewRoot || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) break;
+      previewRoot.classList.add('is-playing');
+      previewRoot.innerHTML = youtubePlayerMarkup(videoId, element.dataset.title || 'YouTube video');
       break;
     }
     case 'history-open': {
