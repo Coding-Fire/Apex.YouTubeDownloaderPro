@@ -101,7 +101,9 @@ export function mimeForFilename(filename) {
 }
 
 const ERROR_MAP = [
-  [/\b(private video|private content|login required|sign in to confirm|members[- ]only|requires payment|join this channel)\b/i,
+  [/\b(sign in to confirm|confirm (?:that )?you(?:'|’)re not a bot|not a bot|confirm you(?:'|’)re a human)\b/i,
+    'YouTube is asking this server to verify the request. The video may be public, but Apex cannot extract it until YouTube allows server access. Try again later or use the embedded player.'],
+  [/\b(private video|private content|login required|members[- ]only|requires payment|join this channel)\b/i,
     'This video is private, members-only, or requires a signed-in account. Apex only downloads public content.'],
   [/\b(age[- ]restricted|confirm your age|inappropriate for some users)\b/i,
     'YouTube marks this video as age-restricted. Apex does not bypass age gates.'],
