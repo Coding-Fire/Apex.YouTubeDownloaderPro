@@ -97,6 +97,7 @@ Built with **HTML5, CSS3, vanilla JavaScript, Node.js, yt-dlp, and FFmpeg**. No 
 
 - `youtube-dl-exec` provides the bundled yt-dlp binary.
 - `ffmpeg-static` provides the bundled FFmpeg binary.
+- The Docker image includes Deno for yt-dlp's YouTube JavaScript challenge support.
 
 No system-wide FFmpeg installation is required. You can override either binary with environment variables.
 
